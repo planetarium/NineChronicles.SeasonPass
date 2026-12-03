@@ -75,6 +75,10 @@ class Settings(BaseSettings):
     avatar_derivation_enforce: bool = True
     # /docs, /redoc, /openapi.json. Unset: off on mainnet, on elsewhere.
     docs_enabled: Optional[bool] = None
+    # Browser origins allowed to call this API (CORS), comma-separated exact origins,
+    # e.g. the Verse8 web game "https://<verse>.verse8.games,https://<verse>.dev.verse8.games".
+    # Empty (default, mainnet): no CORS middleware at all. "*" is ignored (app/cors.py).
+    cors_allow_origins: str = ""
 
     @property
     def converted_gql_url_map(self) -> dict[PlanetID, str]:
