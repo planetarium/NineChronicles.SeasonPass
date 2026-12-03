@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     # 503 when the nonce node keeps failing (timeout, HTTP/GraphQL error) for this long; 200
     # "nonce_unavailable_transient" before that. A single node restart must not fail the check.
     check_nonce_unavailable_minutes: float = 10.0
+    # Browser origins allowed to call this API (CORS), comma-separated exact origins,
+    # e.g. the Verse8 web game "https://<verse>.verse8.games,https://<verse>.dev.verse8.games".
+    # Empty (default, mainnet): no CORS middleware at all. "*" is ignored (app/cors.py).
+    cors_allow_origins: str = ""
 
     @property
     def converted_gql_url_map(self) -> dict[PlanetID, str]:

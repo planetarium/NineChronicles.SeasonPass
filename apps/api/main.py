@@ -17,6 +17,7 @@ from starlette.status import (
 
 from app import api
 from app.config import config
+from app.cors import setup_cors
 from app.exceptions import (
     InvalidSeasonError,
     NotPremiumError,
@@ -55,6 +56,11 @@ async def _limit_threadpool() -> None:
 def log_incoming_url(request: Request, call_next):
     logging.info(f"[{request.method}] {request.url}")
     return call_next(request)
+
+
+# Added after the logging middleware so CORS is the outermost user middleware:
+# preflight (OPTIONS) is answered before routing. Empty env: nothing added.
+setup_cors(app, config.cors_allow_origins)
 
 
 @app.exception_handler(Exception)
