@@ -74,3 +74,40 @@ def test_get_last_cleared_stage_explicit_timeout_wins():
 
     _, kwargs = mock_requests.post.call_args
     assert kwargs["timeout"] == 1
+
+
+def test_get_last_cleared_stage_sends_address_as_variable():
+    """The avatar address goes in `variables`, never into the query text: a value like
+    `0x1") { ... }` must not be able to change the query (2026-12-07 probe)."""
+    client = GQLClient(URL_MAP, jwt_secret="secret", timeout=4.0)
+    evil = '0x1") { agentAddress } } } #'
+    with patch.object(_graphql, "requests") as mock_requests:
+        mock_requests.post.return_value.status_code = 200
+        mock_requests.post.return_value.json.return_value = {
+            "data": {
+                "stateQuery": {
+                    "avatar": {
+                        "worldInformation": {
+                            "lastClearedStage": {"worldId": 2, "stageId": 77}
+                        }
+                    }
+                }
+            }
+        }
+        assert client.get_last_cleared_stage(ODIN, evil) == (2, 77)
+
+    _, kwargs = mock_requests.post.call_args
+    body = kwargs["json"]
+    assert evil not in body["query"]
+    assert "$avatarAddress: Address!" in body["query"]
+    assert body["variables"] == {"avatarAddress": evil}
+
+
+def test_get_last_cleared_stage_null_avatar_is_zero():
+    client = GQLClient(URL_MAP, jwt_secret="secret", timeout=4.0)
+    with patch.object(_graphql, "requests") as mock_requests:
+        mock_requests.post.return_value.status_code = 200
+        mock_requests.post.return_value.json.return_value = {
+            "data": {"stateQuery": {"avatar": None}}
+        }
+        assert client.get_last_cleared_stage(ODIN, "0x" + "a" * 40) == (0, 0)
