@@ -24,7 +24,8 @@ def normalize_address(value: str) -> str:
     addr = value.lower()
     if not addr.startswith("0x"):
         addr = f"0x{addr}"
-    if not ADDRESS_RE.match(addr):
+    # fullmatch: `$` with match() would also take a trailing newline.
+    if not ADDRESS_RE.fullmatch(addr):
         raise ValueError("address must be 0x followed by 40 hex characters")
     return addr
 

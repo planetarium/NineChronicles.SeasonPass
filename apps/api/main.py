@@ -85,7 +85,9 @@ def handle_exceptions(request: Request, e: Exception):
         logging.error(e)
     else:
         # The response no longer carries the text; keep it (and where) in the log.
-        logging.exception("Unhandled %s: %s", type(e).__name__, e)
+        # exc_info=e: this sync handler runs in the threadpool, where sys.exc_info() is
+        # empty and logging.exception() would log "NoneType: None".
+        logging.error("Unhandled %s: %s", type(e).__name__, e, exc_info=e)
     if type(e) in (SeasonNotFoundError, UserNotFoundError):
         status_code = HTTP_404_NOT_FOUND
     elif type(e) in (InvalidSeasonError, NotPremiumError):
