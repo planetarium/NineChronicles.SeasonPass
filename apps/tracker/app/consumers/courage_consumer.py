@@ -2,10 +2,6 @@ from typing import Dict, List
 
 import requests
 import structlog
-from app.config import config
-from app.utils.season_pass import apply_exp, verify_season_pass
-from app.utils.stage_cost import get_stage_cost_ap
-from app.utils.stake import StakeAPCoef
 from shared.enums import ActionType, PassType, PlanetID
 from shared.models.action import ActionHistory, Block
 from shared.models.season_pass import Level
@@ -15,6 +11,11 @@ from shared.utils.season_pass import create_jwt_token, get_pass
 from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import scoped_session, sessionmaker
+
+from app.config import config
+from app.utils.season_pass import apply_exp, verify_season_pass
+from app.utils.stage_cost import get_stage_cost_ap
+from app.utils.stake import StakeAPCoef
 
 DEFAULT_AP_PER_ADVENTURE = 5
 
@@ -43,7 +44,9 @@ def fetch_sweep_counts(planet_id: PlanetID, action_data: List[Dict]) -> List[int
             resp = requests.post(
                 gql_url,
                 json={
-                    "query": f"""{{ stateQuery {{ stakeState(address: "{d['agent_addr']}") {{ deposit }} }} }}"""
+                    # Address as a variable, not pasted into the query text.
+                    "query": "query($address: Address!) { stateQuery { stakeState(address: $address) { deposit } } }",
+                    "variables": {"address": d["agent_addr"]},
                 },
                 headers={
                     "Authorization": f"Bearer {create_jwt_token(config.headless_jwt_secret)}"

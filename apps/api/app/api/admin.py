@@ -2,10 +2,6 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Dict, List, Optional
 
-from app.celery import send_to_worker
-from app.dependencies import session
-from app.schemas.admin import BurnAssetRequest, BurnAssetResponse
-from app.utils import verify_token
 from fastapi import APIRouter, Depends, HTTPException, Query, Security
 from fastapi.security import HTTPBearer
 from pydantic import BaseModel
@@ -14,6 +10,11 @@ from shared.models.season_pass import Exp, SeasonPass
 from shared.models.user import Claim, UserSeasonPass
 from shared.utils.season_pass import get_pass
 from sqlalchemy import desc, func, select
+
+from app.celery import send_to_worker
+from app.dependencies import session
+from app.schemas.admin import BurnAssetRequest, BurnAssetResponse
+from app.utils import verify_admin_token
 
 security = HTTPBearer()
 
@@ -120,7 +121,9 @@ class SeasonPassDetailSchema(BaseModel):
 router = APIRouter(
     prefix="/admin",
     tags=["Admin"],
-    dependencies=[Depends(verify_token), Security(security)],  # 모든 admin 엔드포인트에 인증 필요
+    # 모든 admin 엔드포인트에 인증 필요. API_ADMIN_JWT_SECRET 을 두면 그 비밀로 서명한 토큰을 받는다
+    # (이행 중엔 IAP 와 같은 API_JWT_SECRET 도 받음 — app/config.py admin_accept_legacy_jwt_secret).
+    dependencies=[Depends(verify_admin_token), Security(security)],
 )
 
 

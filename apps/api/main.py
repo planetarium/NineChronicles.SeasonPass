@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.security import HTTPBearer
 from requests import ReadTimeout
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.status import (
     HTTP_204_NO_CONTENT,
     HTTP_400_BAD_REQUEST,
@@ -20,6 +20,7 @@ from app.config import config
 from app.cors import setup_cors
 from app.exceptions import (
     InvalidSeasonError,
+    InvalidUpgradeRequestError,
     NotPremiumError,
     SeasonNotFoundError,
     ServerOverloadError,
@@ -32,11 +33,32 @@ stage = config.stage
 
 security = HTTPBearer()
 
+
+def docs_urls(stage: str, enabled) -> dict:
+    """FastAPI kwargs turning /docs, /redoc and /openapi.json off. `enabled` None: off on
+    mainnet only (the public host lists every route, admin ones included, otherwise)."""
+    on = stage != "mainnet" if enabled is None else enabled
+    return {} if on else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
+
 app = FastAPI(
     title="Nine Chronicles Season Pass Service",
     description="",
     version=__VERSION__,
     debug=config.debug,
+    **docs_urls(config.stage, config.docs_enabled),
+)
+
+# Our own errors: their text goes back as before. The client shows ServerOverloadError's
+# text as an L10n key, and IAP reads InvalidUpgradeRequestError's text to tell a rejection
+# before any grant (iap purchase.py SEASON_PASS_REJECTED_BEFORE_GRANT).
+APP_ERRORS = (
+    SeasonNotFoundError,
+    UserNotFoundError,
+    InvalidSeasonError,
+    NotPremiumError,
+    ServerOverloadError,
+    InvalidUpgradeRequestError,
 )
 
 
@@ -68,8 +90,11 @@ def handle_exceptions(request: Request, e: Exception):
     log_context = getattr(e, "log_context", None)
     if log_context:
         logging.error("%s %s", e, " ".join(f"{k}={v}" for k, v in log_context.items()))
-    else:
+    elif isinstance(e, APP_ERRORS):
         logging.error(e)
+    else:
+        # The response no longer carries the text; keep it (and where) in the log.
+        logging.exception("Unhandled %s: %s", type(e).__name__, e)
     if type(e) in (SeasonNotFoundError, UserNotFoundError):
         status_code = HTTP_404_NOT_FOUND
     elif type(e) in (InvalidSeasonError, NotPremiumError):
@@ -81,6 +106,12 @@ def handle_exceptions(request: Request, e: Exception):
     else:
         status_code = HTTP_500_INTERNAL_SERVER_ERROR
 
+    if status_code == HTTP_204_NO_CONTENT:
+        return Response(status_code=status_code)
+    if type(e) not in APP_ERRORS:
+        # Python/DB/node errors (e.g. "'NoneType' object has no attribute ...", node URLs)
+        # stay in the log above, not in the response.
+        return JSONResponse(status_code=status_code, content="Internal Server Error")
     return JSONResponse(status_code=status_code, content=str(e))
 
 
