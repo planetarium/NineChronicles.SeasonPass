@@ -42,6 +42,10 @@ BAD_ADDRESSES = [
     "0x" + "a" * 41,
     "0x" + "g" * 40,
     "0x" + "a" * 38 + '")',
+    # `$` in a regex also matches before a final newline
+    "0x" + "a" * 40 + "\n",
+    "0x" + "a" * 40 + "\r\n",
+    " 0x" + "a" * 40,
 ]
 
 
@@ -526,6 +530,24 @@ def test_unexpected_500_hides_exception_text(test_session, monkeypatch):
     assert resp.status_code == 500
     assert "secret_internal" not in resp.text
     assert "NoneType" not in resp.text
+
+
+def test_unexpected_500_logs_traceback(test_session, monkeypatch, caplog):
+    """The sync handler runs in the threadpool, where sys.exc_info() is empty: the log
+    must carry the exception itself, not `NoneType: None`."""
+
+    def boom(*a, **kw):
+        raise AttributeError("boom-for-log")
+
+    monkeypatch.setattr(user_api, "get_pass", boom)
+    with caplog.at_level("ERROR"):
+        with TestClient(main.app, raise_server_exceptions=False) as c:
+            c.post("/api/user/claim", json=claim_body())
+    records = [
+        r for r in caplog.records if "Unhandled AttributeError" in r.getMessage()
+    ]
+    assert records
+    assert records[0].exc_info and records[0].exc_info[0] is AttributeError
 
 
 def test_upgrade_rejection_text_kept_for_iap(test_session, monkeypatch):
