@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Security
+from fastapi.security import HTTPBearer
 from shared.models.season_pass import Level
 from shared.models.user import UserSeasonPass
 from shared.utils.season_pass import get_pass
@@ -14,10 +15,15 @@ from app.schemas.tmp import (
     SeasonChangeRequestSchema,
 )
 from app.schemas.user import UserSeasonPassSchema
+from app.utils import verify_admin_token
 
+# Test helpers, mounted outside mainnet only (app/api/__init__.py). They flip premium,
+# add exp and move season dates for any avatar, and the internal host is public, so they
+# take the operator token like /api/admin.
 router = APIRouter(
     prefix="/tmp",
     tags=["Temp"],
+    dependencies=[Depends(verify_admin_token), Security(HTTPBearer())],
 )
 
 
@@ -58,7 +64,9 @@ def register_user(request: RegisterRequestSchema, sess=Depends(session)):
 @router.post("/premium", response_model=UserSeasonPassSchema)
 def set_premium(request: PremiumRequestSchema, sess=Depends(session)):
     try:
-        target_season = get_pass(sess, request.pass_type, season_index=request.season_index)
+        target_season = get_pass(
+            sess, request.pass_type, season_index=request.season_index
+        )
         if not target_season:
             raise SeasonNotFoundError(
                 f"{request.pass_type}:{request.season_index} not found"
@@ -71,7 +79,9 @@ def set_premium(request: PremiumRequestSchema, sess=Depends(session)):
             )
         )
         if not target_user:
-            raise UserNotFoundError(f"User {request.avatar_addr} not found. Register first.")
+            raise UserNotFoundError(
+                f"User {request.avatar_addr} not found. Register first."
+            )
 
         target_user.is_premium = request.is_premium
         target_user.is_premium_plus = request.is_premium_plus
@@ -104,7 +114,9 @@ def add_exp(request: ExpRequestSchema, sess=Depends(session)):
             )
         )
         if not target_user:
-            raise UserNotFoundError(f"User {request.avatar_addr} not found. Register first.")
+            raise UserNotFoundError(
+                f"User {request.avatar_addr} not found. Register first."
+            )
         target_user.exp += request.exp
         for lvl in sess.scalars(
             select(Level)
@@ -141,7 +153,9 @@ def reset(request: RegisterRequestSchema, sess=Depends(session)):
             )
         )
         if not target_user:
-            raise UserNotFoundError(f"User {request.avatar_addr} not found. Register first.")
+            raise UserNotFoundError(
+                f"User {request.avatar_addr} not found. Register first."
+            )
 
         target_user.level = 0
         target_user.exp = 0
@@ -186,7 +200,10 @@ def change_pass_time(request: SeasonChangeRequestSchema, sess=Depends(session)):
                             if x["ticker"].startswith("Item_")
                         ],
                         "currency": [
-                            {"ticker": x["ticker"].split("__")[-1], "amount": x["amount"]}
+                            {
+                                "ticker": x["ticker"].split("__")[-1],
+                                "amount": x["amount"],
+                            }
                             for x in reward["normal"]
                             if x["ticker"].startswith("FAV__")
                         ],
@@ -198,7 +215,10 @@ def change_pass_time(request: SeasonChangeRequestSchema, sess=Depends(session)):
                             if x["ticker"].startswith("Item_")
                         ],
                         "currency": [
-                            {"ticker": x["ticker"].split("__")[-1], "amount": x["amount"]}
+                            {
+                                "ticker": x["ticker"].split("__")[-1],
+                                "amount": x["amount"],
+                            }
                             for x in reward["premium"]
                             if x["ticker"].startswith("FAV__")
                         ],

@@ -214,12 +214,15 @@ class GQLClient:
     ) -> Tuple[int, int]:
         if timeout is None:
             timeout = self.timeout
-        query = f"""{{ stateQuery {{ avatar(avatarAddress: "{avatar_addr}") {{
-        worldInformation {{ lastClearedStage {{ worldId stageId }} }}
-        }} }} }}"""
+        # The address is a variable, never pasted into the query text: it comes from API
+        # callers, and `0x1") { ... }` would otherwise rewrite the query (2026-12-07 probe).
+        query = """query($avatarAddress: Address!) { stateQuery {
+        avatar(avatarAddress: $avatarAddress) {
+        worldInformation { lastClearedStage { worldId stageId } }
+        } } }"""
         resp = requests.post(
             self.gql_url_map[planet_id],
-            json={"query": query},
+            json={"query": query, "variables": {"avatarAddress": avatar_addr}},
             headers={"Authorization": f"Bearer {self.__create_token()}"},
             timeout=timeout,
         )

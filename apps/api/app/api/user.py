@@ -1,10 +1,10 @@
 import logging
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import List
+from typing import Annotated, List, Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, HTTPException
 from psycopg2.errors import LockNotAvailable
 from shared.enums import PassType, PlanetID, TxStatus
 from shared.models.season_pass import SeasonPass
@@ -31,7 +31,7 @@ from app.schemas.user import (
     UpgradeRequestSchema,
     UserSeasonPassSchema,
 )
-from app.utils import verify_token
+from app.utils import is_admin_authorization, query_address, verify_token
 
 router = APIRouter(
     prefix="/user",
@@ -156,9 +156,9 @@ def user_status(
     season_index: int,
     sess=Depends(session),
 ):
+    agent_addr = query_address("agent_addr", agent_addr)
+    avatar_addr = query_address("avatar_addr", avatar_addr)
     planet_id = PlanetID(bytes(planet_id, "utf-8"))
-    agent_addr = agent_addr.lower()
-    avatar_addr = avatar_addr.lower()
     target_pass = get_pass(sess, pass_type, season_index)
     if not target_pass:
         raise SeasonNotFoundError(
@@ -206,9 +206,9 @@ def user_status(
 def all_user_status(
     planet_id: str, agent_addr: str, avatar_addr: str, sess=Depends(session)
 ):
+    agent_addr = query_address("agent_addr", agent_addr)
+    avatar_addr = query_address("avatar_addr", avatar_addr)
     planet_id = PlanetID(bytes(planet_id, "utf-8"))
-    agent_addr = agent_addr.lower()
-    avatar_addr = avatar_addr.lower()
     resp = []
 
     for pass_type in PassType:
@@ -268,6 +268,41 @@ def all_user_status(
     return resp
 
 
+def check_upgrade_rewards(request: UpgradeRequestSchema) -> None:
+    """Refuse a reward_list over config.upgrade_reward_limits (ticker -> max total amount).
+
+    Runs before any write, and refuses with 400: IAP reads a 4xx as "rejected before
+    grant" and does not confirm the purchase. No limits configured: nothing is checked
+    here (the schema still checks the format)."""
+    limits = config.upgrade_reward_limits
+    if not limits or not request.reward_list:
+        return
+    totals = defaultdict(int)
+    for reward in request.reward_list:
+        totals[reward.ticker] += reward.amount
+    problems = [
+        f"{ticker}={amount}"
+        + (" (not allowed)" if ticker not in limits else f" (max {limits[ticker]})")
+        for ticker, amount in totals.items()
+        if ticker not in limits or amount > limits[ticker]
+    ]
+    if not problems:
+        return
+    logging.warning(
+        "upgrade reward_list over limits planet_id=%s avatar_addr=%s g_sku=%s "
+        "enforce=%s: %s",
+        request.planet_id.value.decode(),
+        request.avatar_addr,
+        request.g_sku,
+        config.upgrade_reward_limits_enforce,
+        ", ".join(problems),
+    )
+    if config.upgrade_reward_limits_enforce:
+        raise HTTPException(
+            status_code=400, detail="reward_list is not allowed for this upgrade."
+        )
+
+
 @router.post(
     "/upgrade",
     response_model=UserSeasonPassSchema,
@@ -289,6 +324,7 @@ def upgrade_season_pass(request: UpgradeRequestSchema, sess=Depends(session)):
         raise InvalidUpgradeRequestError(
             f"Neither premium nor premium_plus requested. Please request at least one."
         )
+    check_upgrade_rewards(request)
 
     target_pass = get_pass(
         sess,
@@ -466,6 +502,26 @@ def create_claim(sess, target_pass: SeasonPass, user_season: UserSeasonPass) -> 
     return claim
 
 
+def refuse_agent_mismatch(sess, user_season: UserSeasonPass, request) -> None:
+    """With config.claim_require_agent_match, a row stored for another agent is answered
+    like a missing row (404). Rows without an agent are let through."""
+    if not config.claim_require_agent_match:
+        return
+    stored = (user_season.agent_addr or "").lower()
+    if stored and stored != request.agent_addr:
+        logging.warning(
+            "claim agent mismatch planet_id=%s avatar_addr=%s stored=%s requested=%s",
+            request.planet_id.value.decode(),
+            request.avatar_addr,
+            stored,
+            request.agent_addr,
+        )
+        sess.rollback()  # release the row lock
+        raise SeasonNotFoundError(
+            f"No activity recorded for season {user_season.season_pass_id} for avatar {request.avatar_addr}"
+        )
+
+
 INPROGRESS_CLAIM_LIMIT = 50
 
 
@@ -488,8 +544,16 @@ def inprogress_claim_count(sess, planet_id: PlanetID) -> int:
 
 
 @router.post("/claim", response_model=ClaimResultSchema)
-def claim_reward(request: ClaimRequestSchema, sess=Depends(session)):
+def claim_reward(
+    request: ClaimRequestSchema,
+    sess=Depends(session),
+    authorization: Annotated[Optional[str], Header()] = None,
+):
     if request.force:
+        # force skips the active-season checks below: operators only (2026-12-07 probe
+        # sent force=true without any token). The game client always sends false.
+        if not is_admin_authorization(authorization):
+            raise HTTPException(status_code=403, detail="force is for operators only.")
         target_pass = get_pass(sess, request.pass_type, request.season_index)
         if not target_pass:
             # Return 404
@@ -501,8 +565,9 @@ def claim_reward(request: ClaimRequestSchema, sess=Depends(session)):
         target_pass = get_pass(
             sess, request.pass_type, request.season_index, validate_current=True
         )
-        if target_pass.pass_type != PassType.WORLD_CLEAR_PASS and not (
-            target_pass.start_date <= today <= target_pass.end_date
+        if not target_pass or (
+            target_pass.pass_type != PassType.WORLD_CLEAR_PASS
+            and not (target_pass.start_date <= today <= target_pass.end_date)
         ):
             # Return 404
             raise SeasonNotFoundError(
@@ -525,6 +590,7 @@ def claim_reward(request: ClaimRequestSchema, sess=Depends(session)):
         raise SeasonNotFoundError(
             f"No activity recorded for season {target_pass.id} for avatar {request.avatar_addr}"
         )
+    refuse_agent_mismatch(sess, user_season, request)
 
     # Short-circuit no-op claims: nothing to reward means no Claim row and
     # no worker dispatch are needed, so we can skip the row lock and commit.
@@ -613,6 +679,7 @@ def claim_prev_reward(request: ClaimRequestSchema, sess=Depends(session)):
             f"Season {target_pass.pass_type}:{target_pass.season_index} for avatar {request.avatar_addr} "
             f"in planet {request.planet_id} not found"
         )
+    refuse_agent_mismatch(sess, user_season, request)
     if not user_season.is_premium:
         raise NotPremiumError(f"Prev. season claim is only allowed for premium users.")
 
