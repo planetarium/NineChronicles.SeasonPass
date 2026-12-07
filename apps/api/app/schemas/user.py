@@ -7,6 +7,11 @@ from shared.enums import PassType, PlanetID
 
 from app.config import config
 from app.schemas.season_pass import ClaimSchema, SimpleSeasonPassSchema
+from app.utils import normalize_address
+
+# A Lib9c currency ticker (Item_NT_500000, CRYSTAL, RUNESTONE_CRI, ...). The reward list
+# goes into a ClaimItems tx as-is, so it is limited to what a ticker can look like.
+TICKER_PATTERN = r"^[A-Za-z0-9_]{1,64}$"
 
 
 class UserSeasonPassSchema(BaseSchema):
@@ -32,6 +37,14 @@ class UserSeasonPassSchema(BaseSchema):
         from_attributes = True
 
 
+class UpgradeRewardSchema(ClaimSchema):
+    """One /upgrade reward. Format only; caps per ticker are config.upgrade_reward_limits."""
+
+    ticker: str = Field(pattern=TICKER_PATTERN)
+    amount: int = Field(gt=0)
+    decimal_places: int = Field(default=0, ge=0, le=18)
+
+
 class UpgradeRequestSchema(BaseSchema):
     planet_id: PlanetID | str = (
         PlanetID.ODIN if config.stage == "mainnet" else PlanetID.ODIN_INTERNAL
@@ -44,17 +57,12 @@ class UpgradeRequestSchema(BaseSchema):
     is_premium_plus: bool = False
     g_sku: str
     a_sku: str
-    reward_list: List[ClaimSchema] = Field(default_factory=list)
+    reward_list: List[UpgradeRewardSchema] = Field(default_factory=list, max_length=50)
 
     @model_validator(mode="after")
     def sanitize(self):
-        self.agent_addr = self.agent_addr.lower()
-        self.avatar_addr = self.avatar_addr.lower()
-
-        if not self.agent_addr.startswith("0x"):
-            self.agent_addr = f"0x{self.agent_addr}"
-        if not self.avatar_addr.startswith("0x"):
-            self.avatar_addr = f"0x{self.avatar_addr}"
+        self.agent_addr = normalize_address(self.agent_addr)
+        self.avatar_addr = normalize_address(self.avatar_addr)
 
         if isinstance(self.planet_id, str):
             self.planet_id = PlanetID(bytes(self.planet_id, "utf-8"))
@@ -78,8 +86,8 @@ class ClaimRequestSchema(BaseSchema):
 
     @model_validator(mode="after")
     def sanitize(self):
-        self.agent_addr = self.agent_addr.lower()
-        self.avatar_addr = self.avatar_addr.lower()
+        self.agent_addr = normalize_address(self.agent_addr)
+        self.avatar_addr = normalize_address(self.avatar_addr)
         if isinstance(self.planet_id, str):
             self.planet_id = PlanetID(bytes(self.planet_id, "utf-8"))
         return self

@@ -51,6 +51,26 @@ class Settings(BaseSettings):
         150  # blocks the tracker may trail the tip by (unchanged)
     )
 
+    # Secret for operator APIs (/api/admin/*, /api/tmp/*, /api/user/claim with force).
+    # Unset (default): jwt_secret, the one shared with IAP, as before. Once set, IAP's
+    # secret can no longer reach these APIs after admin_accept_legacy_jwt_secret=false.
+    admin_jwt_secret: Optional[str] = None
+    # Migration: keep accepting jwt_secret on operator APIs until the backoffice signs
+    # with admin_jwt_secret. Ignored while admin_jwt_secret is unset.
+    admin_accept_legacy_jwt_secret: bool = True
+    # /api/user/upgrade reward_list caps, ticker -> max total amount per request (Thor
+    # rewards arrive doubled from IAP, so the cap must cover that). Empty (default): any
+    # ticker passes, only the format is checked. When set, unknown tickers are refused too.
+    upgrade_reward_limits: dict[str, int] = {}
+    # false: a reward_list over the caps is only logged (to tune the caps before enforcing).
+    upgrade_reward_limits_enforce: bool = True
+    # /claim, /claim-prev: refuse when the stored row's agent differs from the request's.
+    # Off by default: /status creates WorldClearPass rows with the agent the caller sends,
+    # so a row made first with a wrong agent would lock the real owner out of claiming.
+    claim_require_agent_match: bool = False
+    # /docs, /redoc, /openapi.json. Unset: off on mainnet, on elsewhere.
+    docs_enabled: Optional[bool] = None
+
     @property
     def converted_gql_url_map(self) -> dict[PlanetID, str]:
         return {PlanetID(k.encode()): v for k, v in self.gql_url_map.items()}
