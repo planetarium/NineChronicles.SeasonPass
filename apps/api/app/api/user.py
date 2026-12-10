@@ -31,7 +31,12 @@ from app.schemas.user import (
     UpgradeRequestSchema,
     UserSeasonPassSchema,
 )
-from app.utils import is_admin_authorization, query_address, verify_token
+from app.utils import (
+    is_admin_authorization,
+    query_address,
+    require_derived_avatar,
+    verify_token,
+)
 
 router = APIRouter(
     prefix="/user",
@@ -177,6 +182,7 @@ def user_status(
 ):
     agent_addr = query_address("agent_addr", agent_addr)
     avatar_addr = query_address("avatar_addr", avatar_addr)
+    require_derived_avatar(agent_addr, avatar_addr)
     planet_id = PlanetID(bytes(planet_id, "utf-8"))
     target_pass = get_pass(sess, pass_type, season_index)
     if not target_pass:
@@ -227,6 +233,7 @@ def all_user_status(
 ):
     agent_addr = query_address("agent_addr", agent_addr)
     avatar_addr = query_address("avatar_addr", avatar_addr)
+    require_derived_avatar(agent_addr, avatar_addr)
     planet_id = PlanetID(bytes(planet_id, "utf-8"))
     resp = []
 
@@ -568,6 +575,10 @@ def claim_reward(
     sess=Depends(session),
     authorization: Annotated[Optional[str], Header()] = None,
 ):
+    if not request.force:
+        # Not authenticated: refuse a made-up agent/avatar pair before any DB work.
+        # force (operators, checked below) may name any pair.
+        require_derived_avatar(request.agent_addr, request.avatar_addr, loc="body")
     if request.force:
         # force skips the active-season checks below: operators only (2026-12-07 probe
         # sent force=true without any token). The game client always sends false.
@@ -654,6 +665,7 @@ def claim_reward(
 @router.post("/claim-prev", response_model=ClaimResultSchema)
 def claim_prev_reward(request: ClaimRequestSchema, sess=Depends(session)):
     # Validation
+    require_derived_avatar(request.agent_addr, request.avatar_addr, loc="body")
     if request.pass_type == PassType.WORLD_CLEAR_PASS:
         raise InvalidSeasonError(
             "You can claim WorldClearPass only with `/api/claim` API"

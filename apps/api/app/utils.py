@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -38,6 +40,49 @@ def query_address(name: str, value: str) -> str:
         raise HTTPException(
             status_code=422,
             detail=[{"loc": ["query", name], "msg": str(e), "type": "value_error"}],
+        )
+
+
+AVATAR_DERIVE_FORMAT = "avatar-state-{}"  # Lib9c CreateAvatar.DeriveFormat
+AVATAR_SLOT_COUNT = 3
+
+
+def derived_avatar_addresses(agent_addr: str) -> list[str]:
+    """The avatar addresses agent `agent_addr` can own: Lib9c AddressExtension.Derive,
+    HMAC-SHA1(key=UTF-8 "avatar-state-{i}", msg=agent's 20 bytes) for slots 0..2."""
+    agent = bytes.fromhex(normalize_address(agent_addr)[2:])
+    return [
+        "0x"
+        + hmac.new(
+            AVATAR_DERIVE_FORMAT.format(i).encode(), agent, hashlib.sha1
+        ).hexdigest()
+        for i in range(AVATAR_SLOT_COUNT)
+    ]
+
+
+def is_derived_avatar(agent_addr: str, avatar_addr: str) -> bool:
+    """True if `avatar_addr` is one of `agent_addr`'s avatar addresses (case-insensitive).
+    Needs no node or DB: a pair made up by the caller fails here."""
+    try:
+        avatar = normalize_address(avatar_addr)
+        return avatar in derived_avatar_addresses(agent_addr)
+    except ValueError:
+        return False
+
+
+def require_derived_avatar(agent_addr: str, avatar_addr: str, loc: str = "query"):
+    """For APIs that take an agent/avatar pair without authentication: refuse (400)
+    a pair whose avatar is not derived from the agent, before any DB or node call."""
+    if not is_derived_avatar(agent_addr, avatar_addr):
+        raise HTTPException(
+            status_code=400,
+            detail=[
+                {
+                    "loc": [loc, "avatar_addr"],
+                    "msg": "avatar_addr is not an avatar of agent_addr",
+                    "type": "value_error",
+                }
+            ],
         )
 
 
