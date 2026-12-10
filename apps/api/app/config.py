@@ -68,6 +68,11 @@ class Settings(BaseSettings):
     # Off by default: /status creates WorldClearPass rows with the agent the caller sends,
     # so a row made first with a wrong agent would lock the real owner out of claiming.
     claim_require_agent_match: bool = False
+    # /status, /status/all, /claim (not force), /claim-prev: refuse (400) an avatar that
+    # is not derived from the agent (Lib9c "avatar-state-{i}"), before any DB or node
+    # call. false: only log [AVATAR_NOT_DERIVED] (the way back if a real avatar turns
+    # out not to be derived, e.g. one made by the early create_avatar).
+    avatar_derivation_enforce: bool = True
     # /docs, /redoc, /openapi.json. Unset: off on mainnet, on elsewhere.
     docs_enabled: Optional[bool] = None
 
