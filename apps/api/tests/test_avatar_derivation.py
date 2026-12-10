@@ -110,7 +110,9 @@ def _season(test_session, pass_type, *, ended=False, reward_list=()):
 
 def _not_derived_logged(caplog, path):
     return any(
-        "[AVATAR_NOT_DERIVED]" in r.getMessage() and f"path={path} " in r.getMessage()
+        r.levelno == logging.WARNING
+        and "[AVATAR_NOT_DERIVED]" in r.getMessage()
+        and f"path={path} " in r.getMessage()
         for r in caplog.records
     )
 
@@ -121,7 +123,7 @@ def test_status_not_derived_with_progress_stores_row(
     season = _season(test_session, PassType.WORLD_CLEAR_PASS)
     monkeypatch.setattr("app.api.user._fetch_cleared_stage", lambda *a: 25)
 
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.WARNING):
         resp = client.get(
             "/api/user/status",
             params={
@@ -157,7 +159,7 @@ def test_status_all_not_derived_without_progress_stores_nothing(
     _season(test_session, PassType.WORLD_CLEAR_PASS)
     monkeypatch.setattr("app.api.user._fetch_cleared_stage", lambda *a: 0)
 
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.WARNING):
         resp = client.get(
             "/api/user/status/all",
             params={
@@ -175,7 +177,7 @@ def test_status_all_not_derived_without_progress_stores_nothing(
 
 def test_status_derived_pair_is_not_logged(client, test_session, monkeypatch, caplog):
     _season(test_session, PassType.COURAGE_PASS)
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.WARNING):
         resp = client.get(
             "/api/user/status",
             params={
@@ -214,7 +216,7 @@ def test_claim_not_derived_pair_is_not_blocked(
     )
     test_session.commit()
 
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.WARNING):
         resp = client.post(
             path,
             json={

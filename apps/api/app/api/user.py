@@ -153,7 +153,7 @@ def get_default_usp(
                         sess.rollback()
                         logging.warning(
                             "%s::%s::%s already exists.",
-                            planet_id.value,
+                            planet_id.value.decode(),
                             avatar_addr,
                             season_pass_id,
                         )

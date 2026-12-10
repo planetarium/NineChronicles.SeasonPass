@@ -71,14 +71,14 @@ def is_derived_avatar(agent_addr: str, avatar_addr: str) -> bool:
 
 
 def log_if_not_derived(path: str, agent_addr: str, avatar_addr: str) -> bool:
-    """Log (info) a pair whose avatar is not derived from the agent; never refuses.
+    """Log (warning) a pair whose avatar is not derived from the agent; never refuses.
 
     Avatars made by the early create_avatar (Lib9c CreateAvatar0) took any address
     from the client, so a real avatar may not be derived from its agent. The
     derivation exists from create_avatar2. Returns True if the pair is derived."""
     derived = is_derived_avatar(agent_addr, avatar_addr)
     if not derived:
-        logging.info(
+        logging.warning(
             "[AVATAR_NOT_DERIVED] path=%s agent_addr=%s avatar_addr=%s",
             path,
             agent_addr,
