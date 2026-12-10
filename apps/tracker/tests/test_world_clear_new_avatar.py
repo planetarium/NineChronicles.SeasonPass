@@ -20,6 +20,7 @@ from shared.models.season_pass import Level, SeasonPass
 from shared.models.user import UserSeasonPass
 from shared.schemas.message import TrackerMessage
 from sqlalchemy import create_engine, select
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -43,6 +44,9 @@ def db(monkeypatch):
         if "TRACKER_TEST_PG_DSN" in os.environ:
             raise
         pytest.skip(f"Postgres not reachable at {DSN}")
+    name = make_url(DSN).database or ""
+    if "test" not in name:
+        pytest.fail(f"DB name {name!r} has no 'test': refusing to drop_all")
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     monkeypatch.setattr(world_clear_consumer, "engine", engine)

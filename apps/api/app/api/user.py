@@ -111,8 +111,29 @@ def get_default_usp(
                         level=get_level(sess, pass_type, cleared_stage),
                     )
                     sess.add(usp)
-                    sess.commit()
-                    sess.refresh(usp)
+                    try:
+                        sess.commit()
+                        sess.refresh(usp)
+                    except IntegrityError:
+                        # The tracker (or a concurrent /status) stored the same
+                        # (planet, season, avatar) meanwhile: answer with that row
+                        # instead of a 500, like /upgrade does.
+                        sess.rollback()
+                        logging.warning(
+                            "%s::%s::%s already exists.",
+                            planet_id.value,
+                            avatar_addr,
+                            season_pass_id,
+                        )
+                        usp = sess.scalar(
+                            select(UserSeasonPass).where(
+                                UserSeasonPass.planet_id == planet_id,
+                                UserSeasonPass.season_pass_id == season_pass_id,
+                                UserSeasonPass.avatar_addr == avatar_addr,
+                            )
+                        )
+                        if usp is None:
+                            raise
 
             case PassType.COURAGE_PASS | PassType.ADVENTURE_BOSS_PASS:
                 usp = UserSeasonPass(
