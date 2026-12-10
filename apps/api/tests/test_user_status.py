@@ -17,7 +17,8 @@ from shared.models.user import SeasonPass, UserSeasonPass
 
 ODIN = "0x000000000000"
 AGENT = "0xabc0000000000000000000000000000000000001"
-AVATAR = "0xabc0000000000000000000000000000000000002"
+# avatar slot 0 of AGENT (Lib9c AddressExtension.Derive): status/claim refuse made-up pairs
+AVATAR = "0x2fbcb72f7767b784e613361bfb0491b2da0ccf52"
 
 
 def _seed_worldclear(test_session, *, exp=0, level=0, season_index=1):
@@ -199,7 +200,8 @@ def test_status_all_worldclear_backfills_exp_and_level(
 # with an unsaved default (same response shape). The tracker creates the row when
 # the avatar clears a stage (apps/tracker verify_season_pass).
 
-FAKE_AVATAR = "0x9990000000000000000000000000000000000009"
+# AGENT's avatar slot 1: a real derivation, but no avatar there yet
+NEW_AVATAR = "0x86f69d85fcc64e52617915fcc78ec0f410d97a9d"
 
 STATUS_KEYS = {
     "planet_id",
@@ -260,7 +262,7 @@ def test_status_worldclear_no_progress_does_not_store_row(
         params={
             "planet_id": ODIN,
             "agent_addr": AGENT,
-            "avatar_addr": FAKE_AVATAR,
+            "avatar_addr": NEW_AVATAR,
             "pass_type": PassType.WORLD_CLEAR_PASS.value,
             "season_index": season.season_index,
         },
@@ -269,7 +271,7 @@ def test_status_worldclear_no_progress_does_not_store_row(
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert set(body) == STATUS_KEYS
-    assert body["avatar_addr"] == FAKE_AVATAR
+    assert body["avatar_addr"] == NEW_AVATAR
     assert body["agent_addr"] == AGENT
     assert body["season_pass"]["pass_type"] == "WorldClearPass"
     assert body["season_pass"]["season_index"] == season.season_index
@@ -338,7 +340,7 @@ def test_status_all_no_progress_stores_nothing(client, test_session, monkeypatch
 
     resp = client.get(
         "/api/user/status/all",
-        params={"planet_id": ODIN, "agent_addr": AGENT, "avatar_addr": FAKE_AVATAR},
+        params={"planet_id": ODIN, "agent_addr": AGENT, "avatar_addr": NEW_AVATAR},
     )
 
     assert resp.status_code == 200, resp.text
@@ -347,7 +349,7 @@ def test_status_all_no_progress_stores_nothing(client, test_session, monkeypatch
     assert len(body) == 6
     for item in body:
         assert set(item) == STATUS_KEYS
-        assert item["avatar_addr"] == FAKE_AVATAR
+        assert item["avatar_addr"] == NEW_AVATAR
         assert item["exp"] == 0
         assert item["level"] == 0
     assert len(calls) == 2  # current and prev WorldClearPass

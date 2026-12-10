@@ -21,7 +21,8 @@ from app.schemas.user import ClaimRequestSchema, UpgradeRequestSchema
 from tests.conftest import TestingSessionLocal, engine
 
 AGENT = "0x" + "a" * 40
-AVATAR = "0x" + "b" * 40
+# avatar slot 0 of AGENT (Lib9c AddressExtension.Derive): status/claim refuse made-up pairs
+AVATAR = "0x54de9d45ac8e81130468942886f64243333eee2a"
 # 3 real levels + level 4 for the repeating reward (100 exp per repeat)
 LEVELS = [(1, 0), (2, 100), (3, 200), (4, 300)]
 REWARDS = [

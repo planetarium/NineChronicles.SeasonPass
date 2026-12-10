@@ -16,7 +16,8 @@ from app.exceptions import ServerOverloadError
 from main import app
 
 AGENT = "0xc1a20000000000000000000000000000000000a1"
-AVATAR = "0xc1a20000000000000000000000000000000000a2"
+# avatar slot 0 of AGENT (Lib9c AddressExtension.Derive): status/claim refuse made-up pairs
+AVATAR = "0x1a49e10e8aab6985af1c51ea399056fe31290acd"
 REWARD = [{"ticker": "CRYSTAL", "amount": 1, "decimal_places": 0}]
 
 
