@@ -1,19 +1,24 @@
 """Avatar address derivation (Lib9c CreateAvatar.DeriveFormat "avatar-state-{i}",
 AddressExtension.Derive = HMAC-SHA1 over the agent's 20 bytes, slots 0..2).
 
-Unauthenticated APIs that take an agent/avatar pair only log a pair that is not
-derived ([AVATAR_NOT_DERIVED]): avatars from the early create_avatar are not derived.
+Unauthenticated APIs that take an agent/avatar pair (/status, /status/all, /claim
+without force, /claim-prev) log a pair that is not derived ([AVATAR_NOT_DERIVED]) and
+refuse it with 400 before any DB or node call. API_AVATAR_DERIVATION_ENFORCE=false
+turns the refusal off (log only), in case a real avatar is not derived.
 """
 import logging
 from datetime import datetime, timedelta, timezone
 
+import jwt
 import pytest
 from shared.enums import PassType, PlanetID
 from shared.models.season_pass import Level, SeasonPass
 from shared.models.user import Claim, UserSeasonPass
 from sqlalchemy import func, select
 
+from app.config import config
 from app.utils import derived_avatar_addresses, is_derived_avatar
+from tests.conftest import TEST_JWT_SECRET
 
 # Pairs fixed in other public repos, not computed here:
 # NineChronicles.Headless tests (ShopItemTypeTest sellerAgent/sellerAvatar), slot 0
@@ -74,6 +79,11 @@ REWARD = [{"ticker": "CRYSTAL", "amount": 1, "decimal_places": 0}]
 
 
 @pytest.fixture
+def log_only(monkeypatch):
+    monkeypatch.setattr(config, "avatar_derivation_enforce", False)
+
+
+@pytest.fixture
 def no_worker(monkeypatch):
     monkeypatch.setattr("app.api.user.send_to_worker", lambda *a, **kw: "task")
 
@@ -117,8 +127,8 @@ def _not_derived_logged(caplog, path):
     )
 
 
-def test_status_not_derived_with_progress_stores_row(
-    client, test_session, monkeypatch, caplog
+def test_log_only_status_not_derived_with_progress_stores_row(
+    client, test_session, monkeypatch, caplog, log_only
 ):
     season = _season(test_session, PassType.WORLD_CLEAR_PASS)
     monkeypatch.setattr("app.api.user._fetch_cleared_stage", lambda *a: 25)
@@ -153,8 +163,8 @@ def test_status_not_derived_with_progress_stores_row(
     assert _not_derived_logged(caplog, "status")
 
 
-def test_status_all_not_derived_without_progress_stores_nothing(
-    client, test_session, monkeypatch, caplog
+def test_log_only_status_all_not_derived_without_progress_stores_nothing(
+    client, test_session, monkeypatch, caplog, log_only
 ):
     _season(test_session, PassType.WORLD_CLEAR_PASS)
     monkeypatch.setattr("app.api.user._fetch_cleared_stage", lambda *a: 0)
@@ -192,11 +202,8 @@ def test_status_derived_pair_is_not_logged(client, test_session, monkeypatch, ca
     assert not any("[AVATAR_NOT_DERIVED]" in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.parametrize("path", ["/api/user/claim", "/api/user/claim-prev"])
-def test_claim_not_derived_pair_is_not_blocked(
-    client, test_session, no_worker, caplog, path
-):
-    prev = path.endswith("prev")
+def _seed_claimable(test_session, prev):
+    """A Courage row of the not-derived pair with one reward to claim."""
     season = _season(
         test_session,
         PassType.COURAGE_PASS,
@@ -216,18 +223,29 @@ def test_claim_not_derived_pair_is_not_blocked(
     )
     test_session.commit()
 
+
+def _claim_body(prev, **kw):
+    body = {
+        "planet_id": ODIN,
+        "agent_addr": HEADLESS_AGENT,
+        "avatar_addr": DOCS_AVATAR,
+        "pass_type": PassType.COURAGE_PASS.value,
+        "season_index": 1,
+        "prev": prev,
+    }
+    body.update(kw)
+    return body
+
+
+@pytest.mark.parametrize("path", ["/api/user/claim", "/api/user/claim-prev"])
+def test_log_only_claim_not_derived_pair_is_not_blocked(
+    client, test_session, no_worker, caplog, path, log_only
+):
+    prev = path.endswith("prev")
+    _seed_claimable(test_session, prev)
+
     with caplog.at_level(logging.WARNING):
-        resp = client.post(
-            path,
-            json={
-                "planet_id": ODIN,
-                "agent_addr": HEADLESS_AGENT,
-                "avatar_addr": DOCS_AVATAR,
-                "pass_type": PassType.COURAGE_PASS.value,
-                "season_index": 1,
-                "prev": prev,
-            },
-        )
+        resp = client.post(path, json=_claim_body(prev))
 
     assert resp.status_code == 200, resp.text
     assert [(r["ticker"], r["amount"]) for r in resp.json()["reward_list"]] == [
@@ -235,3 +253,93 @@ def test_claim_not_derived_pair_is_not_blocked(
     ]
     assert _count(test_session, Claim) == 1
     assert _not_derived_logged(caplog, path.removeprefix("/api/user/"))
+
+
+# --- enforced (default) ---------------------------------------------------------------
+
+
+def _forbid_node_and_worker(monkeypatch):
+    def boom(*args, **kwargs):
+        raise AssertionError("must not be called for a pair that is not derived")
+
+    monkeypatch.setattr("app.api.user._fetch_cleared_stage", boom)
+    monkeypatch.setattr("app.api.user.send_to_worker", boom)
+
+
+def test_enforce_is_default():
+    assert config.avatar_derivation_enforce is True
+
+
+@pytest.mark.parametrize("avatar", [FAKE_AVATAR, DOCS_AVATAR])
+@pytest.mark.parametrize(
+    "path,extra",
+    [
+        (
+            "/api/user/status",
+            {"pass_type": PassType.WORLD_CLEAR_PASS.value, "season_index": 1},
+        ),
+        ("/api/user/status/all", {}),
+    ],
+)
+def test_enforced_status_refuses_not_derived(
+    client, test_session, monkeypatch, caplog, path, extra, avatar
+):
+    _season(test_session, PassType.WORLD_CLEAR_PASS)
+    _forbid_node_and_worker(monkeypatch)
+
+    with caplog.at_level(logging.WARNING):
+        resp = client.get(
+            path,
+            params={
+                "planet_id": ODIN,
+                "agent_addr": HEADLESS_AGENT,
+                "avatar_addr": avatar,
+                **extra,
+            },
+        )
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"][0]["loc"] == ["query", "avatar_addr"]
+    assert _count(test_session, UserSeasonPass) == 0
+    assert _not_derived_logged(caplog, path.removeprefix("/api/user/"))
+
+
+@pytest.mark.parametrize("path", ["/api/user/claim", "/api/user/claim-prev"])
+def test_enforced_claim_refuses_not_derived(
+    client, test_session, monkeypatch, caplog, path
+):
+    prev = path.endswith("prev")
+    _seed_claimable(test_session, prev)
+    _forbid_node_and_worker(monkeypatch)
+
+    with caplog.at_level(logging.WARNING):
+        resp = client.post(path, json=_claim_body(prev))
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"][0]["loc"] == ["body", "avatar_addr"]
+    assert _count(test_session, Claim) == 0
+    row = test_session.scalar(select(UserSeasonPass))
+    assert (row.level, row.last_normal_claim) == (1, 0)  # untouched
+    assert _not_derived_logged(caplog, path.removeprefix("/api/user/"))
+
+
+def test_enforced_force_claim_by_operator_is_not_refused(
+    client, test_session, no_worker
+):
+    """force (operator token) may name any pair: only logged."""
+    _seed_claimable(test_session, prev=False)
+    now = datetime.now(tz=timezone.utc)
+    token = jwt.encode(
+        {"iat": now, "exp": now + timedelta(minutes=10), "aud": "SeasonPass"},
+        TEST_JWT_SECRET,
+        algorithm="HS256",
+    )
+
+    resp = client.post(
+        "/api/user/claim",
+        json=_claim_body(False, force=True),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _count(test_session, Claim) == 1
