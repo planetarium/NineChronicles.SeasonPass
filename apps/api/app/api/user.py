@@ -109,18 +109,37 @@ def get_default_usp(
 
                 cleared_stage = _fetch_cleared_stage(planet_id, avatar_addr)
 
-                usp = UserSeasonPass(
-                    planet_id=planet_id,
-                    agent_addr=agent_addr,
-                    avatar_addr=avatar_addr,
-                    season_pass_id=season_pass_id,
-                    exp=cleared_stage,
-                )
-                if cleared_stage > 0:
-                    usp.level = get_level(sess, pass_type, usp.exp)
-                sess.add(usp)
-                sess.commit()
-                sess.refresh(usp)
+                if cleared_stage <= 0:
+                    # No progress on chain (or no such avatar). Callers of /status
+                    # are not authenticated and may pass any address, so answer
+                    # with an unsaved default instead of storing a row per address.
+                    # Nothing is lost: the tracker creates the row once the avatar
+                    # plays a stage (verify_season_pass), and the next call here
+                    # reads the chain again.
+                    usp = UserSeasonPass(
+                        planet_id=planet_id,
+                        agent_addr=agent_addr,
+                        avatar_addr=avatar_addr,
+                        season_pass=season_pass,
+                        exp=0,
+                        level=0,
+                        is_premium=False,
+                        is_premium_plus=False,
+                        last_normal_claim=0,
+                        last_premium_claim=0,
+                    )
+                else:
+                    usp = UserSeasonPass(
+                        planet_id=planet_id,
+                        agent_addr=agent_addr,
+                        avatar_addr=avatar_addr,
+                        season_pass_id=season_pass_id,
+                        exp=cleared_stage,
+                        level=get_level(sess, pass_type, cleared_stage),
+                    )
+                    sess.add(usp)
+                    sess.commit()
+                    sess.refresh(usp)
 
             case PassType.COURAGE_PASS | PassType.ADVENTURE_BOSS_PASS:
                 usp = UserSeasonPass(
