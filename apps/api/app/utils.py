@@ -70,21 +70,37 @@ def is_derived_avatar(agent_addr: str, avatar_addr: str) -> bool:
         return False
 
 
-def log_if_not_derived(path: str, agent_addr: str, avatar_addr: str) -> bool:
-    """Log (warning) a pair whose avatar is not derived from the agent; never refuses.
+def check_derived_avatar(
+    path: str, agent_addr: str, avatar_addr: str, loc: str = "query", enforce=None
+) -> bool:
+    """For APIs that take an agent/avatar pair without authentication.
 
-    Avatars made by the early create_avatar (Lib9c CreateAvatar0) took any address
-    from the client, so a real avatar may not be derived from its agent. The
-    derivation exists from create_avatar2. Returns True if the pair is derived."""
-    derived = is_derived_avatar(agent_addr, avatar_addr)
-    if not derived:
-        logging.warning(
-            "[AVATAR_NOT_DERIVED] path=%s agent_addr=%s avatar_addr=%s",
-            path,
-            agent_addr,
-            avatar_addr,
+    A pair whose avatar is not derived from the agent is logged ([AVATAR_NOT_DERIVED])
+    and, with config.avatar_derivation_enforce (or `enforce`), refused with 400 before
+    any DB or node call. Returns True if the pair is derived."""
+    if is_derived_avatar(agent_addr, avatar_addr):
+        return True
+    if enforce is None:
+        enforce = config.avatar_derivation_enforce
+    logging.warning(
+        "[AVATAR_NOT_DERIVED] path=%s agent_addr=%s avatar_addr=%s enforce=%s",
+        path,
+        agent_addr,
+        avatar_addr,
+        enforce,
+    )
+    if enforce:
+        raise HTTPException(
+            status_code=400,
+            detail=[
+                {
+                    "loc": [loc, "avatar_addr"],
+                    "msg": "avatar_addr is not an avatar of agent_addr",
+                    "type": "value_error",
+                }
+            ],
         )
-    return derived
+    return False
 
 
 def _usable(secrets: list[Optional[str]]) -> list[str]:
