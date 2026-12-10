@@ -440,3 +440,49 @@ def test_upgrade_worldclear_without_progress_still_stores_row(
     persisted = _reload_usp(test_session, season.id)
     assert persisted.is_premium is True
     assert persisted.exp == 0
+
+
+def test_status_worldclear_row_created_meanwhile_is_returned(
+    client, test_session, monkeypatch
+):
+    """The tracker stores the same row while /status is reading the chain: the
+    unique violation is answered with the stored row, not a 500."""
+    from tests.conftest import TestingSessionLocal
+
+    season = _seed_season(test_session, PassType.WORLD_CLEAR_PASS, 1)
+    _seed_wc_levels(test_session)
+    test_session.commit()
+    season_id = season.id
+
+    def tracker_wins(planet_id, avatar_addr):
+        with TestingSessionLocal() as other:
+            other.add(
+                UserSeasonPass(
+                    planet_id=PlanetID.ODIN,
+                    agent_addr=AGENT,
+                    avatar_addr=AVATAR,
+                    season_pass_id=season_id,
+                    exp=30,
+                    level=3,
+                )
+            )
+            other.commit()
+        return 25
+
+    monkeypatch.setattr("app.api.user._fetch_cleared_stage", tracker_wins)
+
+    resp = client.get(
+        "/api/user/status",
+        params={
+            "planet_id": ODIN,
+            "agent_addr": AGENT,
+            "avatar_addr": AVATAR,
+            "pass_type": PassType.WORLD_CLEAR_PASS.value,
+            "season_index": 1,
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["exp"], body["level"]) == (30, 3)  # the tracker's row
+    assert _usp_count(test_session) == 1
