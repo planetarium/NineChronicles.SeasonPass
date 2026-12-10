@@ -1,14 +1,15 @@
-"""Unauthenticated APIs that take an agent/avatar pair refuse a pair whose avatar is
-not derived from the agent (Lib9c CreateAvatar.DeriveFormat "avatar-state-{i}",
+"""Avatar address derivation (Lib9c CreateAvatar.DeriveFormat "avatar-state-{i}",
 AddressExtension.Derive = HMAC-SHA1 over the agent's 20 bytes, slots 0..2).
 
-The check needs no node or DB, so a made-up pair is refused before either is touched.
+Unauthenticated APIs that take an agent/avatar pair only log a pair that is not
+derived ([AVATAR_NOT_DERIVED]): avatars from the early create_avatar are not derived.
 """
+import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from shared.enums import PassType
-from shared.models.season_pass import SeasonPass
+from shared.enums import PassType, PlanetID
+from shared.models.season_pass import Level, SeasonPass
 from shared.models.user import Claim, UserSeasonPass
 from sqlalchemy import func, select
 
@@ -64,14 +65,17 @@ def test_malformed_is_not_derived(bad):
     assert not is_derived_avatar(HEADLESS_AGENT, bad)
 
 
-# --- APIs ---------------------------------------------------------------------------
+# --- APIs: a pair that is not derived is logged, never refused ---------------------
+# Avatars made by the early create_avatar (Lib9c CreateAvatar0) took any address from
+# the client, so a real avatar may not be derived from its agent. Junk rows from
+# made-up pairs are kept out by not storing a WorldClearPass row with no progress.
+
+REWARD = [{"ticker": "CRYSTAL", "amount": 1, "decimal_places": 0}]
 
 
-def _forbid_node(monkeypatch):
-    def boom(*args, **kwargs):
-        raise AssertionError("node must not be called for a made-up pair")
-
-    monkeypatch.setattr("app.api.user._fetch_cleared_stage", boom)
+@pytest.fixture
+def no_worker(monkeypatch):
+    monkeypatch.setattr("app.api.user.send_to_worker", lambda *a, **kw: "task")
 
 
 def _count(test_session, model):
@@ -79,77 +83,153 @@ def _count(test_session, model):
     return test_session.scalar(select(func.count()).select_from(model))
 
 
-@pytest.mark.parametrize("avatar", [FAKE_AVATAR, DOCS_AVATAR])
-@pytest.mark.parametrize(
-    "path,extra",
-    [
-        (
-            "/api/user/status",
-            {"pass_type": PassType.WORLD_CLEAR_PASS.value, "season_index": 1},
-        ),
-        ("/api/user/status/all", {}),
-    ],
-)
-def test_status_refuses_pair_not_derived(
-    client, test_session, monkeypatch, path, extra, avatar
-):
-    _forbid_node(monkeypatch)
-    resp = client.get(
-        path,
-        params={
-            "planet_id": ODIN,
-            "agent_addr": HEADLESS_AGENT,
-            "avatar_addr": avatar,
-            **extra,
-        },
+def _season(test_session, pass_type, *, ended=False, reward_list=()):
+    now = datetime.now(tz=timezone.utc)
+    if ended:
+        start, end = now - timedelta(days=10), now - timedelta(days=1)
+    else:
+        start, end = now - timedelta(days=1), now + timedelta(days=1)
+    season = SeasonPass(
+        pass_type=pass_type,
+        season_index=1,
+        start_timestamp=start,
+        end_timestamp=end,
+        instant_exp=0,
+        reward_list=list(reward_list),
     )
-    assert resp.status_code == 400, resp.text
-    assert resp.json()["detail"][0]["loc"] == ["query", "avatar_addr"]
+    test_session.add(season)
+    for lv, exp in (
+        ((1, 0), (2, 100), (3, 200))
+        if pass_type == PassType.COURAGE_PASS
+        else ((1, 10), (2, 20), (3, 30))
+    ):
+        test_session.add(Level(pass_type=pass_type, level=lv, exp=exp))
+    test_session.commit()
+    return season
+
+
+def _not_derived_logged(caplog, path):
+    return any(
+        "[AVATAR_NOT_DERIVED]" in r.getMessage() and f"path={path} " in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_status_not_derived_with_progress_stores_row(
+    client, test_session, monkeypatch, caplog
+):
+    season = _season(test_session, PassType.WORLD_CLEAR_PASS)
+    monkeypatch.setattr("app.api.user._fetch_cleared_stage", lambda *a: 25)
+
+    with caplog.at_level(logging.INFO):
+        resp = client.get(
+            "/api/user/status",
+            params={
+                "planet_id": ODIN,
+                "agent_addr": HEADLESS_AGENT,
+                "avatar_addr": DOCS_AVATAR,
+                "pass_type": PassType.WORLD_CLEAR_PASS.value,
+                "season_index": 1,
+            },
+        )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["avatar_addr"], body["exp"], body["level"]) == (
+        DOCS_AVATAR.lower(),
+        25,
+        2,
+    )
+    test_session.expire_all()
+    row = test_session.scalar(select(UserSeasonPass))
+    assert (row.season_pass_id, row.agent_addr, row.avatar_addr, row.exp) == (
+        season.id,
+        HEADLESS_AGENT.lower(),
+        DOCS_AVATAR.lower(),
+        25,
+    )
+    assert _not_derived_logged(caplog, "status")
+
+
+def test_status_all_not_derived_without_progress_stores_nothing(
+    client, test_session, monkeypatch, caplog
+):
+    _season(test_session, PassType.WORLD_CLEAR_PASS)
+    monkeypatch.setattr("app.api.user._fetch_cleared_stage", lambda *a: 0)
+
+    with caplog.at_level(logging.INFO):
+        resp = client.get(
+            "/api/user/status/all",
+            params={
+                "planet_id": ODIN,
+                "agent_addr": HEADLESS_AGENT,
+                "avatar_addr": FAKE_AVATAR,
+            },
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert [(x["exp"], x["level"]) for x in resp.json()] == [(0, 0)]
     assert _count(test_session, UserSeasonPass) == 0
+    assert _not_derived_logged(caplog, "status/all")
+
+
+def test_status_derived_pair_is_not_logged(client, test_session, monkeypatch, caplog):
+    _season(test_session, PassType.COURAGE_PASS)
+    with caplog.at_level(logging.INFO):
+        resp = client.get(
+            "/api/user/status",
+            params={
+                "planet_id": ODIN,
+                "agent_addr": HEADLESS_AGENT.lower(),
+                "avatar_addr": HEADLESS_AVATAR.upper().replace("0X", "0x"),
+                "pass_type": PassType.COURAGE_PASS.value,
+                "season_index": 1,
+            },
+        )
+    assert resp.status_code == 200, resp.text
+    assert not any("[AVATAR_NOT_DERIVED]" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.parametrize("path", ["/api/user/claim", "/api/user/claim-prev"])
-def test_claim_refuses_pair_not_derived(client, test_session, monkeypatch, path):
-    _forbid_node(monkeypatch)
-    resp = client.post(
-        path,
-        json={
-            "planet_id": ODIN,
-            "agent_addr": HEADLESS_AGENT,
-            "avatar_addr": DOCS_AVATAR,
-            "pass_type": PassType.COURAGE_PASS.value,
-            "season_index": 1,
-            "prev": path.endswith("prev"),
-        },
+def test_claim_not_derived_pair_is_not_blocked(
+    client, test_session, no_worker, caplog, path
+):
+    prev = path.endswith("prev")
+    season = _season(
+        test_session,
+        PassType.COURAGE_PASS,
+        ended=prev,
+        reward_list=[{"level": 1, "normal": REWARD, "premium": []}],
     )
-    assert resp.status_code == 400, resp.text
-    assert resp.json()["detail"][0]["loc"] == ["body", "avatar_addr"]
-    assert _count(test_session, Claim) == 0
-
-
-def test_status_accepts_derived_pair(client, test_session, monkeypatch):
-    now = datetime.now(tz=timezone.utc)
     test_session.add(
-        SeasonPass(
-            pass_type=PassType.COURAGE_PASS,
-            season_index=1,
-            start_timestamp=now - timedelta(days=1),
-            end_timestamp=now + timedelta(days=1),
-            instant_exp=0,
-            reward_list=[],
+        UserSeasonPass(
+            planet_id=PlanetID.ODIN,
+            agent_addr=HEADLESS_AGENT.lower(),
+            avatar_addr=DOCS_AVATAR.lower(),
+            season_pass_id=season.id,
+            level=1,
+            exp=0,
+            is_premium=prev,  # /claim-prev is for premium users
         )
     )
     test_session.commit()
-    _forbid_node(monkeypatch)
-    resp = client.get(
-        "/api/user/status",
-        params={
-            "planet_id": ODIN,
-            "agent_addr": HEADLESS_AGENT.lower(),
-            "avatar_addr": HEADLESS_AVATAR.upper().replace("0X", "0x"),
-            "pass_type": PassType.COURAGE_PASS.value,
-            "season_index": 1,
-        },
-    )
+
+    with caplog.at_level(logging.INFO):
+        resp = client.post(
+            path,
+            json={
+                "planet_id": ODIN,
+                "agent_addr": HEADLESS_AGENT,
+                "avatar_addr": DOCS_AVATAR,
+                "pass_type": PassType.COURAGE_PASS.value,
+                "season_index": 1,
+                "prev": prev,
+            },
+        )
+
     assert resp.status_code == 200, resp.text
-    assert resp.json()["avatar_addr"] == HEADLESS_AVATAR.lower()
+    assert [(r["ticker"], r["amount"]) for r in resp.json()["reward_list"]] == [
+        ("CRYSTAL", 1)
+    ]
+    assert _count(test_session, Claim) == 1
+    assert _not_derived_logged(caplog, path.removeprefix("/api/user/"))
