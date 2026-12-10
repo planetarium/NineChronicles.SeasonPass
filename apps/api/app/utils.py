@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -39,6 +41,50 @@ def query_address(name: str, value: str) -> str:
             status_code=422,
             detail=[{"loc": ["query", name], "msg": str(e), "type": "value_error"}],
         )
+
+
+AVATAR_DERIVE_FORMAT = "avatar-state-{}"  # Lib9c CreateAvatar.DeriveFormat
+AVATAR_SLOT_COUNT = 3
+
+
+def derived_avatar_addresses(agent_addr: str) -> list[str]:
+    """The avatar addresses agent `agent_addr` can own: Lib9c AddressExtension.Derive,
+    HMAC-SHA1(key=UTF-8 "avatar-state-{i}", msg=agent's 20 bytes) for slots 0..2."""
+    agent = bytes.fromhex(normalize_address(agent_addr)[2:])
+    return [
+        "0x"
+        + hmac.new(
+            AVATAR_DERIVE_FORMAT.format(i).encode(), agent, hashlib.sha1
+        ).hexdigest()
+        for i in range(AVATAR_SLOT_COUNT)
+    ]
+
+
+def is_derived_avatar(agent_addr: str, avatar_addr: str) -> bool:
+    """True if `avatar_addr` is one of `agent_addr`'s avatar addresses (case-insensitive).
+    Needs no node or DB: a pair made up by the caller fails here."""
+    try:
+        avatar = normalize_address(avatar_addr)
+        return avatar in derived_avatar_addresses(agent_addr)
+    except ValueError:
+        return False
+
+
+def log_if_not_derived(path: str, agent_addr: str, avatar_addr: str) -> bool:
+    """Log (warning) a pair whose avatar is not derived from the agent; never refuses.
+
+    Avatars made by the early create_avatar (Lib9c CreateAvatar0) took any address
+    from the client, so a real avatar may not be derived from its agent. The
+    derivation exists from create_avatar2. Returns True if the pair is derived."""
+    derived = is_derived_avatar(agent_addr, avatar_addr)
+    if not derived:
+        logging.warning(
+            "[AVATAR_NOT_DERIVED] path=%s agent_addr=%s avatar_addr=%s",
+            path,
+            agent_addr,
+            avatar_addr,
+        )
+    return derived
 
 
 def _usable(secrets: list[Optional[str]]) -> list[str]:

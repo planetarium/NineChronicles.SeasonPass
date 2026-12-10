@@ -29,7 +29,8 @@ from tests.conftest import TEST_JWT_SECRET
 
 ODIN = "0x000000000000"
 AGENT = "0x" + "a1" * 20
-AVATAR = "0x" + "b2" * 20
+# avatar slot 0 of AGENT (Lib9c AddressExtension.Derive): status/claim refuse made-up pairs
+AVATAR = "0x767a028de175fa160a7f964324d4d31443e09a19"
 OTHER_AGENT = "0x" + "c3" * 20
 ADMIN_SECRET = "test_admin_secret"
 REWARD = [{"ticker": "CRYSTAL", "amount": 1, "decimal_places": 0}]
@@ -154,7 +155,7 @@ def test_status_rejects_bad_address(client, test_session, bad):
 
 def test_status_accepts_checksum_case_and_missing_prefix(client, test_session):
     seed_courage(test_session)
-    mixed = "0x" + ("B2" * 20)
+    mixed = "0x" + AVATAR[2:].upper()
     for avatar in (mixed, AVATAR[2:]):
         resp = client.get(
             "/api/user/status",

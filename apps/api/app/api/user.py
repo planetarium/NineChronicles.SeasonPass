@@ -31,7 +31,12 @@ from app.schemas.user import (
     UpgradeRequestSchema,
     UserSeasonPassSchema,
 )
-from app.utils import is_admin_authorization, query_address, verify_token
+from app.utils import (
+    is_admin_authorization,
+    log_if_not_derived,
+    query_address,
+    verify_token,
+)
 
 router = APIRouter(
     prefix="/user",
@@ -109,18 +114,58 @@ def get_default_usp(
 
                 cleared_stage = _fetch_cleared_stage(planet_id, avatar_addr)
 
-                usp = UserSeasonPass(
-                    planet_id=planet_id,
-                    agent_addr=agent_addr,
-                    avatar_addr=avatar_addr,
-                    season_pass_id=season_pass_id,
-                    exp=cleared_stage,
-                )
-                if cleared_stage > 0:
-                    usp.level = get_level(sess, pass_type, usp.exp)
-                sess.add(usp)
-                sess.commit()
-                sess.refresh(usp)
+                if cleared_stage <= 0:
+                    # No progress on chain (or no such avatar). Callers of /status
+                    # are not authenticated and may pass any address, so answer
+                    # with an unsaved default instead of storing a row per address.
+                    # Nothing is lost: the tracker creates the row once the avatar
+                    # plays a stage (verify_season_pass), and the next call here
+                    # reads the chain again.
+                    usp = UserSeasonPass(
+                        planet_id=planet_id,
+                        agent_addr=agent_addr,
+                        avatar_addr=avatar_addr,
+                        season_pass=season_pass,
+                        exp=0,
+                        level=0,
+                        is_premium=False,
+                        is_premium_plus=False,
+                        last_normal_claim=0,
+                        last_premium_claim=0,
+                    )
+                else:
+                    usp = UserSeasonPass(
+                        planet_id=planet_id,
+                        agent_addr=agent_addr,
+                        avatar_addr=avatar_addr,
+                        season_pass_id=season_pass_id,
+                        exp=cleared_stage,
+                        level=get_level(sess, pass_type, cleared_stage),
+                    )
+                    sess.add(usp)
+                    try:
+                        sess.commit()
+                        sess.refresh(usp)
+                    except IntegrityError:
+                        # The tracker (or a concurrent /status) stored the same
+                        # (planet, season, avatar) meanwhile: answer with that row
+                        # instead of a 500, like /upgrade does.
+                        sess.rollback()
+                        logging.warning(
+                            "%s::%s::%s already exists.",
+                            planet_id.value.decode(),
+                            avatar_addr,
+                            season_pass_id,
+                        )
+                        usp = sess.scalar(
+                            select(UserSeasonPass).where(
+                                UserSeasonPass.planet_id == planet_id,
+                                UserSeasonPass.season_pass_id == season_pass_id,
+                                UserSeasonPass.avatar_addr == avatar_addr,
+                            )
+                        )
+                        if usp is None:
+                            raise
 
             case PassType.COURAGE_PASS | PassType.ADVENTURE_BOSS_PASS:
                 usp = UserSeasonPass(
@@ -158,6 +203,7 @@ def user_status(
 ):
     agent_addr = query_address("agent_addr", agent_addr)
     avatar_addr = query_address("avatar_addr", avatar_addr)
+    log_if_not_derived("status", agent_addr, avatar_addr)
     planet_id = PlanetID(bytes(planet_id, "utf-8"))
     target_pass = get_pass(sess, pass_type, season_index)
     if not target_pass:
@@ -208,6 +254,7 @@ def all_user_status(
 ):
     agent_addr = query_address("agent_addr", agent_addr)
     avatar_addr = query_address("avatar_addr", avatar_addr)
+    log_if_not_derived("status/all", agent_addr, avatar_addr)
     planet_id = PlanetID(bytes(planet_id, "utf-8"))
     resp = []
 
@@ -549,6 +596,7 @@ def claim_reward(
     sess=Depends(session),
     authorization: Annotated[Optional[str], Header()] = None,
 ):
+    log_if_not_derived("claim", request.agent_addr, request.avatar_addr)
     if request.force:
         # force skips the active-season checks below: operators only (2026-12-07 probe
         # sent force=true without any token). The game client always sends false.
@@ -634,6 +682,7 @@ def claim_reward(
 
 @router.post("/claim-prev", response_model=ClaimResultSchema)
 def claim_prev_reward(request: ClaimRequestSchema, sess=Depends(session)):
+    log_if_not_derived("claim-prev", request.agent_addr, request.avatar_addr)
     # Validation
     if request.pass_type == PassType.WORLD_CLEAR_PASS:
         raise InvalidSeasonError(
