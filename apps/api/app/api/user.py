@@ -352,15 +352,22 @@ def upgrade_season_pass(request: UpgradeRequestSchema, sess=Depends(session)):
             f"[{request.planet_id}::{request.avatar_addr}]\n"
             f"Requested season {request.pass_type}:{request.season_index} not found or not current season."
         )
-    target_usp = sess.scalar(
-        select(UserSeasonPass).where(
+    # Lock the row like /claim: the duplicate-purchase check and the changes below
+    # must work on one consistent state when requests overlap.
+    usp_stmt = (
+        select(UserSeasonPass)
+        .where(
             UserSeasonPass.planet_id == request.planet_id,
             UserSeasonPass.agent_addr == request.agent_addr,
             UserSeasonPass.avatar_addr == request.avatar_addr,
             UserSeasonPass.season_pass_id == target_pass.id,
         )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
+    target_usp = sess.scalar(usp_stmt)
     if not target_usp:
+        # No row means no lock is held here: get_default_usp may call the node.
         target_usp = get_default_usp(
             sess,
             request.planet_id,
@@ -371,20 +378,15 @@ def upgrade_season_pass(request: UpgradeRequestSchema, sess=Depends(session)):
         sess.add(target_usp)
         try:
             sess.commit()
-            sess.refresh(target_usp)
         except IntegrityError:
+            # Roll back first: reading target_pass.id on the failed transaction raises.
+            sess.rollback()
             logging.warning(
                 f"{request.planet_id.value}::{request.avatar_addr}::{target_pass.id} already exists."
             )
-            sess.rollback()
-            target_usp = sess.scalar(
-                select(UserSeasonPass).where(
-                    UserSeasonPass.planet_id == request.planet_id,
-                    UserSeasonPass.agent_addr == request.agent_addr,
-                    UserSeasonPass.avatar_addr == request.avatar_addr,
-                    UserSeasonPass.season_pass_id == target_pass.id,
-                )
-            )
+        # The row exists now (stored by us or by a concurrent request), but that
+        # commit released it. Lock it before the checks and changes below.
+        target_usp = sess.scalar(usp_stmt)
 
     # Not Premium and request only premium plus
     if not target_usp.is_premium and not request.is_premium:
@@ -658,12 +660,17 @@ def claim_prev_reward(request: ClaimRequestSchema, sess=Depends(session)):
             f"Season {target_pass.pass_type}:{target_pass.season_index} finished over one week ago. Cannot claim."
         )
 
+    # Lock the row like /claim, so each level is paid once when requests overlap.
+    # populate_existing: use the values as locked, not ones this session read earlier.
     user_season = sess.scalar(
-        select(UserSeasonPass).where(
+        select(UserSeasonPass)
+        .where(
             UserSeasonPass.planet_id == request.planet_id,
             UserSeasonPass.season_pass_id == target_pass.id,
             UserSeasonPass.avatar_addr == request.avatar_addr,
         )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if not user_season:
         raise SeasonNotFoundError(
@@ -673,6 +680,11 @@ def claim_prev_reward(request: ClaimRequestSchema, sess=Depends(session)):
     refuse_agent_mismatch(sess, user_season, request)
     if not user_season.is_premium:
         raise NotPremiumError(f"Prev. season claim is only allowed for premium users.")
+
+    # Same as /claim: nothing to reward means no Claim row and no worker dispatch.
+    available = user_season.available_rewards(sess)
+    if not available["normal"] and not available["premium"]:
+        return ClaimResultSchema(user=user_season, reward_list=[])
 
     # Claim
     try:
